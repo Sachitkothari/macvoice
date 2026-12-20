@@ -1,0 +1,6 @@
+# Built by build.ps1
+MacVoice.exe
+*.pdb
+
+# Speech model and libraries (650 MB): fetched by get-engine.ps1
+engine/
