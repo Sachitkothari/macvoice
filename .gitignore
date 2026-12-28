@@ -4,3 +4,6 @@ MacVoice.exe
 
 # Speech model and libraries (650 MB): fetched by get-engine.ps1
 engine/
+
+# Release download, built by package.ps1
+MacVoice.zip

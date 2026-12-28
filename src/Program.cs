@@ -55,7 +55,7 @@ namespace MacVoice
             bar.RemoteTest = cmds.Matches; bar.RemoteCommand = t => { if (t == "show bar only") bar.Show(); else if (!cmds.Try(t)) bar.Heard(t, false); speech.Modes(); };
             var force = bar.Handle; scan.BarHandle = force; var f2 = cmds.Over.Handle;
 
-            cmds.Say = t => bar.Heard(t, true); cmds.StateChanged = State; cmds.Rescan = () => { scan.Live = Live; scan.Kick(); later.Stop(); later.Start(); };
+            cmds.Say = t => bar.Heard(t, true); cmds.Alert = t => { if (!bar.Visible) bar.Show(); bar.Heard(t, true); }; cmds.StateChanged = State; cmds.Rescan = () => { scan.Live = Live; scan.Kick(); later.Stop(); later.Start(); };
             later.Tick += delegate { later.Stop(); bar.ClickThrough(false); scan.Kick(); };
             cmds.BeforeClick = p => { if (bar.Visible && bar.Area.Contains(p)) bar.ClickThrough(true); };
             cmds.ShowHelp = ToggleHelp; cmds.ToggleBar = () => { bar.Visible = !bar.Visible; Put("hidden", bar.Visible ? "" : "1"); }; cmds.EditCustom = EditCustom;
@@ -84,7 +84,7 @@ namespace MacVoice
             string s = error ?? (!mic ? "No microphone found" : !cmds.Awake ? "Say \u201CStart listening\u201D" : cmds.Mode == Mode.Dictation ? "Listening" : cmds.Mode == Mode.Command ? "Listening \u2013 commands only" : "Spelling");
             bar.Set(cmds.Awake, mic && error == null, s); tray.Icon = cmds.Awake && mic ? on : off; tray.Text = ("MacVoice \u2013 " + s).Substring(0, Math.Min(63, s.Length + 11));
         }
-        void Toggle() { cmds.Wake(!cmds.Awake); scan.Kick(); }
+        void Toggle() { if (cmds.PowerPending) { cmds.CancelPower(); return; } cmds.Wake(!cmds.Awake); scan.Kick(); }
 
         void OnScan(List<Target> t)
         {
@@ -103,7 +103,7 @@ namespace MacVoice
             if (!cmds.Awake) { if (from == "wake" && conf > 0.45f) { cmds.Wake(true); scan.Kick(); } return; }
             if (from == "dictation" || from == "text")
             {
-                if (conf > 0.6f && cmds.Try(text, from == "text")) { speech.Modes(); return; }
+                if (!Punctuation.Only(text) && conf > 0.6f && cmds.Try(text, from == "text")) { speech.Modes(); return; }
                 if (from == "dictation" && cmds.Mode == Mode.Dictation && conf > 0.08f && Scanner.FocusIsEditable()) { cmds.Dictate(text); bar.Heard(text, true); }
                 else bar.Heard(text, false);
                 return;
@@ -119,10 +119,12 @@ namespace MacVoice
         void HeardFree(string text)
         {
             string n = Text.Trim(Text.Norm(text)); if (n == "") return;
+            // While a shut down is counting down, err on the side of stopping it.
+            if (cmds.PowerPending && System.Text.RegularExpressions.Regex.IsMatch(n, @"\b(cancel|stop|wait|no|don't|never mind)\b")) { cmds.CancelPower(); return; }
             if (!cmds.Awake) { if (n.Contains("wake up") || n.Contains("start listening")) { cmds.Wake(true); scan.Kick(); } return; }
             if (cmds.Mode == Mode.Spelling && n.Split((char)32).All(w => w.Length == 1 || w == "ray" || w == "cap" || w == "capital" || w == "space" || KeyNames.Nato.Contains(w))) { cmds.Spell(n); bar.Heard(Commands.SpellOut(n), true); return; }
             bool field = cmds.Mode == Mode.Dictation && Scanner.FocusIsEditable();
-            if (cmds.TryLoose(text, field)) return;
+            if (!(field && Punctuation.Only(text)) && cmds.TryLoose(text, field)) return;
             if (field) { cmds.Dictate(text); bar.Heard(text, true); } else bar.Heard(text, false);
         }
 
@@ -226,16 +228,19 @@ namespace MacVoice
                 c.Dry = (cmd, a) => did = cmd.Phrase + " {" + string.Join(",", a) + "}"; c.Over.Mode = View.Numbers;
                 var load = Stopwatch.StartNew(); var n = Neural.ForTest(Neural.Dir); n.IsCommand = c.IsCommand; int stuck = 0; log.Add("model loaded in " + load.ElapsedMilliseconds + "ms");
                 string[] say = { "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "twenty", "show numbers", "hide numbers", "click twelve", "forty seven", "one hundred and five", "double click nine", "right click thirty three", "click save", "click cancel", "show grid", "show window grid", "scroll down", "scroll up three times", "go to sleep", "stop listening", "command mode", "press command shift t", "press return", "press escape", "open system settings", "open finder", "open notepad", "switch to file explorer", "close window", "new tab", "select all", "copy that", "paste that", "delete previous two words", "move to end of line", "drag five to nine", "show commands", "undo that", "select previous word", "minimize window", "replace cat with dog", "search for weather tomorrow" };
+                string[] marks = { "comma", "full stop", "colon", "semicolon", "backslash", "forward slash", "question mark", "exclamation mark", "period", "open bracket", "hello comma how are you question mark", "c colon backslash users backslash public", "thank you comma see you tomorrow full stop", "john at sign example dot com" };
+                foreach (var x in new[] { "shut down", "shut down the computer", "restart the computer", "put the computer to sleep" }) say = say.Concat(new[] { x }).ToArray();
                 string[] casual = { "okay can you show numbers please|show numbers", "just scroll down|scroll down", "um open notepad|open notepad" };
                 string[] talk = { "I will meet you at the station tomorrow morning", "what do you think about the weather", "thanks for sending that over", "can you hear me", "we can close the window later", "I have two brothers", "select the best option for our customers and let me know", "she closed the door and left", "that sounds good to me", "please open the document I sent you yesterday" };
                 using (var tts = new System.Speech.Synthesis.SpeechSynthesizer())
                 foreach (var v in tts.GetInstalledVoices().Where(v => v.Enabled && v.VoiceInfo.Culture.Name.StartsWith("en")).Take(4))
-                foreach (var item in say.Select(x => x + "|" + x).Concat(casual).Concat(talk.Select(x => x + "|")))
+                foreach (var item in say.Select(x => x + "|" + x).Concat(casual).Concat(talk.Select(x => x + "|")).Concat(marks.Select(x => x + "|#")))
                 {
                     var q = item.Split((char)124); tts.SelectVoice(v.VoiceInfo.Name); var m = new MemoryStream();
                     tts.SetOutputToAudioStream(m, new System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, System.Speech.AudioFormat.AudioBitsPerSample.Sixteen, System.Speech.AudioFormat.AudioChannel.Mono)); tts.Speak(q[0]); tts.SetOutputToNull();
                     var pcm = new short[m.Length / 2]; Buffer.BlockCopy(m.ToArray(), 0, pcm, 0, pcm.Length * 2);
-                    did = ""; if (q[1] != "") c.TryLoose(q[1], true); string want = did == "" ? "typed" : did;
+                    did = ""; if (q[1] == "#") { var hm = n.Hear(pcm); string g1 = string.Join(" / ", hm.Select(x => Punctuation.Compose(x).S)), w1 = Punctuation.Compose(q[0]).S; bool k = Text.Norm(g1) == Text.Norm(w1) && new string(g1.Where(char.IsPunctuation).ToArray()).TrimEnd('.') == new string(w1.Where(char.IsPunctuation).ToArray()).TrimEnd('.') && (hm.Count > 0 && !(Punctuation.Only(q[0]) && g1 != w1)); if (k) ok++; else bad++; log.Add((k ? "ok   " : "MISS ") + v.VoiceInfo.Name.Replace("Microsoft ", "") + " | " + q[0] + " => " + string.Join(" / ", hm) + " => " + g1); continue; }
+                    if (q[1] != "") c.TryLoose(q[1], true); string want = did == "" ? "typed" : did;
                     var heard = n.Hear(pcm); ms.Add(n.LastDecodeMs); did = ""; string all = string.Join(" / ", heard); bool cmd = heard.Count > 0 && c.TryLoose(heard[0], true);
                     string got = heard.Count == 0 ? "nothing heard" : cmd ? did : "typed"; bool good = got == want && (q[1] != "" || heard.Count == 1); if (good) ok++; else bad++;
                     log.Add((good ? "ok   " : "MISS ") + v.VoiceInfo.Name.Replace("Microsoft ", "") + " | " + q[0] + " => " + all + " => " + got + "  " + n.LastDecodeMs + "ms");
@@ -264,6 +269,17 @@ namespace MacVoice
             Func<string, string> which = s => { string n = Text.Norm(s); var h = c.All.FirstOrDefault(x => x.Match(n) != null && !(x.Slot == "app" && !c.AppNames.Contains(x.Match(n).Last()))); return h == null ? "none" : h.Phrase + " {" + string.Join(",", h.Match(n)) + "}"; };
             Is(which("move right five pixels"), "none"); Is(which("move cursor right five pixels"), "move [the] (mouse|pointer|cursor) (up|down|left|right) [<num> [pixels]] {cursor,right,5}");
             Is(which("replace cat with dog"), "replace <text> with <text> {cat,dog}"); Is(which("go to the end of the document"), "(move to|go to) [the] (beginning|start|end) [of [the] (line|paragraph|document|text)] {go to,end,document}");
+
+            foreach (var q in new[] {
+                "Hello, comma, how are you? Question mark.|Hello, how are you?", "Hello comma world full stop|Hello, world.", "Hello. Comma. How are you|Hello, how are you", "Comma.|,", "Full stop.|.", "Back slash|\\", "C colon backslash users backslash public.|C:\\users\\public",
+                "Semi-colon|;", "meet at 5 colon 30 exclamation mark|meet at 5:30!", "First full stop second full stop.|First. Second.", "open bracket one close bracket two|[one] two", "He said comma open quote hello close quote full stop|He said, \"hello\".",
+                "john at sign example dot com.|john@example.com", "Add a comma here.|Add a comma here.", "It was a long period of time.|It was a long period of time.", "came to a full stop.|came to a full stop.", "one new line two|one\nTwo", "Hello, comma, I agree|Hello, I agree", "https colon slash slash example dot org|https://example.org", "wait dash what|wait - what", "An ordinary sentence, as usual.|An ordinary sentence, as usual." })
+            { var h = q.Split('|'); Is(Punctuation.Compose(h[0]).S, h[1]); }
+            Is(Punctuation.Only("Full stop.") && Punctuation.Only("colon backslash comma") && !Punctuation.Only("hello comma") ? "y" : "n", "y");
+            { string did = ""; c.Dry = (cmd, a) => did = cmd.Cat; Func<string, string> run = s => { did = ""; return c.TryLoose(s, true) ? did : "typed"; };
+              foreach (var s in new[] { "Shut down.", "Shutdown the computer.", "shut down my PC please", "Restart the computer.", "Turn off the computer.", "Put the computer to sleep.", "Sleep computer", "Sign out of Windows" }) Is(s + run(s), s + "Power");
+              foreach (var s in new[] { "Cancel.", "Restart.", "They shut down the factory last year.", "I will restart the computer later.", "The computer shut down" }) Is(s + run(s), s + "typed");
+              Is(run("go to sleep"), "Voice Control"); c.Dry = null; }
 
             Is(Text.Trim("okay show numbers please"), "show numbers"); Is(c.All.First(x => x.Phrase.StartsWith("stop listening") || x.Phrase.StartsWith("(stop")).Wordings().Contains("go to sleep") ? "y" : "n", "y");
             { string did = ""; c.Say = x => did = x; c.ShowHelp = delegate { did = "help"; };

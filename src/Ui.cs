@@ -60,7 +60,7 @@ namespace MacVoice
         public void ShowTargets(View mode, List<Target> t)
         {
             scale = ScaleNow();
-            string s = mode + "|" + string.Join(";", t.Select(x => x.R.ToString() + (mode == View.Names ? x.Name : "")));
+            string s = mode + "|" + string.Join(";", t.Select(x => x.R.ToString() + (mode == View.Names || x.Buried ? x.Name : "")));
             Mode = mode; Shown = t;
             if (s == sig && Visible) { Raise(); return; }   // nothing moved: no flicker, no work
             sig = s; Draw(DrawLabels);
@@ -68,10 +68,10 @@ namespace MacVoice
 
         void DrawLabels(Graphics g, Point o)
         {
-            var used = new List<RectangleF>();
+            var used = new List<RectangleF>(); var buried = Shown.Where(t => t.Buried).ToList(); if (buried.Count > 0) DrawList(g, o, buried);
             using (var f = new Font("Segoe UI", 11.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var bg = new SolidBrush(Color.FromArgb(235, 44, 44, 46))) using (var edge = new Pen(Color.FromArgb(150, 255, 255, 255), 1))
-            foreach (var t in Shown)
+            foreach (var t in Shown.Where(t => !t.Buried))
             {
                 string s = t.Num.ToString();
                 if (Mode == View.Names && t.Norm != "")
@@ -98,6 +98,29 @@ namespace MacVoice
                 float cx = r.X + r.Width / 2;
                 g.FillPolygon(bg, new[] { new PointF(cx - tip, r.Bottom), new PointF(cx + tip, r.Bottom), new PointF(cx, r.Bottom + tip) });
                 g.DrawString(s, f, Brushes.White, r.X + (w - m.Width) / 2, r.Y + (h - m.Height) / 2, StringFormat.GenericTypographic);
+            }
+        }
+
+        /// Items we cannot draw on top of (the Start menu) are listed beside it instead.
+        void DrawList(Graphics g, Point o, List<Target> items)
+        {
+            var box = items.Select(t => t.R).Aggregate(Rectangle.Union); var wa = Screen.FromRectangle(box).WorkingArea; float gap = 28 * scale;
+            float right = wa.Right - box.Right - gap * 1.5f, left = box.Left - wa.Left - gap * 1.5f, room = Math.Max(left, right); if (room < 60 * scale) return;
+            int cols = Math.Max(1, (int)(room / (150 * scale))); float top = 50 * scale, high = wa.Height - top - 10 * scale;
+            float row = 21 * scale; int need = (int)Math.Ceiling(items.Count / (double)cols); row = Math.Max(11 * scale, Math.Min(row, high / need)); int rows = Math.Max(1, (int)(high / row));
+            cols = Math.Min(cols, (items.Count + rows - 1) / rows); float w = Math.Min(230 * scale, room / cols), num = 30 * scale;
+            float x0 = (right >= left ? box.Right + gap : box.Left - gap - w * cols) - o.X, y0 = wa.Top + top - o.Y;
+            using (var f = new Font("Segoe UI", row * 0.6f, FontStyle.Regular, GraphicsUnit.Pixel)) using (var b = new Font(f, FontStyle.Bold))
+            using (var bg = new SolidBrush(Color.FromArgb(240, 30, 30, 32))) using (var blue = new SolidBrush(Color.FromArgb(100, 180, 255)))
+            using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter, LineAlignment = StringAlignment.Center })
+            {
+                using (var p = Round(new RectangleF(x0 - 6 * scale, y0 - 6 * scale, w * cols + 12 * scale, Math.Min(rows, items.Count) * row + 12 * scale), 8 * scale)) g.FillPath(bg, p);
+                for (int i = 0; i < items.Count && i < rows * cols; i++)
+                {
+                    float x = x0 + i / rows * w, y = y0 + i % rows * row;
+                    g.DrawString(items[i].Num.ToString(), b, blue, new RectangleF(x, y, num, row), sf);
+                    g.DrawString(items[i].Name == "" ? "(unnamed)" : items[i].Name, f, Brushes.White, new RectangleF(x + num, y, w - num, row), sf);
+                }
             }
         }
 

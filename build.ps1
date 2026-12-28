@@ -1,4 +1,5 @@
 ﻿# Builds MacVoice.exe with the C# compiler that ships inside Windows. Nothing to install.
+param([string]$Out = (Join-Path $PSScriptRoot 'MacVoice.exe'))
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -26,7 +27,6 @@ public class TlbGen : ITypeLibImporterNotifySink {
 }
 
 $speech = (Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech" -Recurse -Filter System.Speech.dll | Select-Object -First 1).FullName
-$out = Join-Path $root 'MacVoice.exe'
 & "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /warn:3 "/out:$out" "/win32manifest:$root\src\app.manifest" `
   "/link:$interop" "/r:$speech" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.CSharp.dll "$root\src\*.cs"
 if ($LASTEXITCODE) { throw 'Build failed' }

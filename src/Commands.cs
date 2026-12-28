@@ -20,10 +20,11 @@ namespace MacVoice
         public List<Target> Latest = new List<Target>();          // most recent scan, whether or not it is on display
         public Dictionary<string, string> Apps = new Dictionary<string, string>(); // spoken name -> AppsFolder id
         public Mode Mode = Mode.Dictation; public bool Awake = true;
+        public Action<string> PowerDo = PowerNow, Alert;
         public Action StateChanged, ShowHelp, Rescan, ToggleBar, EditCustom; public Action<string> Say; public Action<Point> BeforeClick;
 
         public Action<Cmd, string[]> Dry; public bool Missed; string raw = ""; string last = ""; List<Target> pick; Action<Point> pickAction; readonly HashSet<ushort> held = new HashSet<ushort>(); bool mouseHeld; System.Windows.Forms.Timer opening;
-        string lastDictated = ""; IntPtr dictWindow; int depth;
+        string lastDictated = ""; Typed lastTyped = new Typed(); int typedAt; IntPtr dictWindow; int depth;
 
         const string Units = "(character|characters|word|words|line|lines|paragraph|paragraphs)";
         const string Clicks = "(click|double click|triple click|right click|control click|command click|shift click|option click|tap|double tap|press)";
@@ -44,8 +45,8 @@ namespace MacVoice
             string o = "Overlays";
             Add(o, "show numbers [continuously]", a => Labels(View.Numbers), "Number every item you can click. Stays up, and keeps itself current, until you hide it");
             Add(o, "show names [continuously]", a => Labels(View.Names), "Label items with their names");
-            Add(o, "show grid [continuously]", a => { pick = null; Over.ShowGrid(false); }, "Grid over the whole screen. Say a number to zoom in");
-            Add(o, "show window grid [continuously]", a => { pick = null; Over.ShowGrid(true); }, "Grid over the front window only");
+            Add(o, "show grid [continuously]", a => Grid(false), "Grid over the whole screen. Say a number to zoom in");
+            Add(o, "show window grid [continuously]", a => Grid(true), "Grid over the front window only");
             Add(o, "hide (numbers|names|grid|window grid)", a => HideOverlay(), "Remove the overlay");
             Add(o, "<num>", a => Number(int.Parse(a[0])), "With an overlay up: click that item, or zoom into that grid cell");
 
@@ -99,6 +100,16 @@ namespace MacVoice
             Add(n, "turn (volume|the volume) (up|down)", a => Keys_.Times(4, (ushort)(a[1] == "up" ? 0xAF : 0xAE)), "");
             Key(n, "(mute sound|unmute sound)", "", 0xAD); Key(n, "(play|pause) (music|video)", "", 0xB3); Key(n, "next track", "", 0xB0); Key(n, "previous track", "", 0xB1);
 
+            // ---- power. Anything that would lose work counts down first and can be cancelled.
+            string pw = "Power"; const string pc = "(computer|pc|laptop|mac)";
+            Add(pw, "(shut down|shutdown) [the|my] [computer|pc|laptop|mac]", a => Countdown("Shut down", "/s /t 0"), "Shuts down after 10 seconds. Say \u201CCancel\u201D to stop it");
+            Add(pw, "(turn off|power off) [the|my] " + pc, a => Countdown("Shut down", "/s /t 0"), "The same");
+            Add(pw, "(restart|reboot) [the|my] " + pc, a => Countdown("Restart", "/r /t 0"), "Restarts after 10 seconds");
+            Add(pw, "(log out|sign out) of [the|my] (computer|pc|laptop|mac|windows)", a => Countdown("Sign out", "/l"), "Signs out after 10 seconds");
+            Add(pw, "(sleep|suspend) [the|my] " + pc, a => PowerDo("sleep"), "Puts the computer to sleep straight away");
+            Add(pw, "put [the|my] " + pc + " to sleep", a => PowerDo("sleep"), "The same");
+            Add(pw, CancelPhrase, a => CancelPower(), "Stops a shut down, restart or sign out that is counting down");
+
             // ---- keyboard
             string k = "Keyboard";
             Add(k, "press <keys> [<num> times]", a => PressKeys(a[0], Text.Int(a[1], 1)), "Such as \u201CPress Command Shift T\u201D. Command means Ctrl, Option means Alt");
@@ -115,7 +126,7 @@ namespace MacVoice
             Add(t, "delete all", a => { Keys_.Tap(C, 'A'); Keys_.Tap(8); }, "");
             Add(t, "(capitalize|uppercase|lowercase) that", a => Recase(a[0]), "Change the selection, or what you just dictated");
             Add(t, "new line", a => Dictate("\n"), ""); Add(t, "new paragraph", a => Dictate("\n\n"), "");
-            Add(t, "type <text>", a => Dictate(raw.Trim().Length > 5 ? raw.Trim().Substring(5) : a[0]), "Type exactly this, even in Command mode");
+            Add(t, "type <text>", a => Dictate(raw.Trim().Length > 5 ? raw.Trim().Substring(5) : a[0]), "Type this, even in Command mode");
             string sn = "Text Selection and Navigation";
             Add(sn, "(select|delete) (previous|next) [<num>] " + Units, a => { Span(a[3], a[1] == "next", Text.Int(a[2], 1), true); if (a[0] == "delete") Keys_.Tap(8); }, "");
             Add(sn, "(select|delete) (word|line|paragraph)", a => Whole(a[1], a[0] == "delete"), "The one the caret is in");
@@ -143,11 +154,13 @@ namespace MacVoice
                     if (!freeText && c.Slot == "text") continue;
                     var a = c.Match(s); if (a == null) continue;
                     if (c.Phrase == "<num>" && Over.Mode == View.None) return false;
+                    if (c.Phrase == CancelPhrase && !PowerPending) continue;
                     if (c.Slot == "app" && FindApp(a[a.Length - 1]) == null) continue;
                     if (!Awake && !s.StartsWith("start listening") && !s.StartsWith("wake up")) return false;
                     if (Dry != null) { Dry(c, a); return true; }   // tests: say what would run, do nothing
                     if (!s.StartsWith("repeat that")) last = s;
                     if (opening != null) { opening.Dispose(); opening = null; }
+                    lastTyped.Auto = false;
                     if (c.Cat != "Text Editing" && c.Cat != "Overlays") { if (!s.StartsWith("type")) lastDictated = ""; }
                     Say(char.ToUpper(s[0]) + s.Substring(1)); c.Run(a); Rescan();
                     return true;
@@ -159,7 +172,7 @@ namespace MacVoice
         }
 
         static readonly Dictionary<string, string> soundsLike = new Dictionary<string, string> { {"to","2"},{"too","2"},{"for","4"},{"fore","4"},{"ate","8"},{"won","1"},{"tree","3"},{"free","3"},{"sex","6"},{"first","1"},{"second","2"},{"third","3"},{"fourth","4"},{"fifth","5"},{"sixth","6"},{"seventh","7"},{"eighth","8"},{"ninth","9"},{"tenth","10"},{"eleventh","11"},{"twelfth","12"},{"tan","10"} };
-        static readonly string[] careful = { "quit", "close", "delete", "lock", "cut" };
+        static readonly string[] careful = { "quit", "close", "delete", "lock", "cut", "shut", "turn off", "power off", "restart", "reboot", "log", "sign", "sleep", "suspend", "put", "cancel" };
 
         /// A quick, harmless check that some words already form a whole command. Safe to call from another thread.
         public bool IsCommand(string spoken)
@@ -169,7 +182,7 @@ namespace MacVoice
                 string t = Text.Trim(Text.Norm(spoken)); bool over = Over.Mode != View.None; if (over && soundsLike.ContainsKey(t)) return true;
                 foreach (var c in All.ToArray())
                 {
-                    if (c.Slot == "text" || (c.Phrase == "<num>" && !over)) continue;
+                    if (c.Slot == "text" || (c.Phrase == "<num>" && !over) || (c.Phrase == CancelPhrase && !PowerPending)) continue;
                     var a = c.Match(t); if (a == null) continue;
                     if (c.Slot == "app" && !AppNames.Contains(a[a.Length - 1])) continue;
                     if (c.Slot == "name" && !Latest.Any(x => x.Norm == a[a.Length - 1])) continue;
@@ -198,6 +211,8 @@ namespace MacVoice
 
         // ---------------------------------------------------------------- overlays
         public void Labels(View mode) { pick = null; Over.ShowTargets(mode, Latest); }
+        /// Windows draws Start and Search above every ordinary app, so a grid would be hidden under them. Number their items instead.
+        void Grid(bool window) { pick = null; if (Native.AboveApps(Native.GetForegroundWindow())) Labels(View.Numbers); else Over.ShowGrid(window); }
         void HideOverlay() { pick = null; Over.Clear(); }
 
         /// New scan results. The overlay stays up and follows the screen.
@@ -244,7 +259,7 @@ namespace MacVoice
             if (hits.Count == 1) { DoClick(kind, hits[0].Center); return; }
             // Several share the name: number just those, as the Mac does.
             resume = Over.Mode == View.Numbers || Over.Mode == View.Names ? Over.Mode : View.None;
-            pick = hits.Select((t, i) => new Target { Num = i + 1, R = t.R, Name = t.Name, Norm = t.Norm }).ToList();
+            pick = hits.Select((t, i) => new Target { Num = i + 1, R = t.R, Name = t.Name, Norm = t.Norm, Buried = t.Buried }).ToList();
             pickAction = p => DoClick(kind, p); Over.ShowTargets(View.Pick, pick); Say("Which one?");
         }
 
@@ -314,6 +329,27 @@ namespace MacVoice
         void SwitchTo(string name) { var w = WindowsOf(name); if (w.Count > 0) Native.Activate(w[0]); else Open(name); }
         void Quit(string name) { var w = WindowsOf(name); if (w.Count == 0) Say(name + " isn\u2019t open"); foreach (var h in w) Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); }
 
+        // ---------------------------------------------------------------- power
+        const string CancelPhrase = "(cancel|cancel that|cancel shut down|cancel shutdown|cancel restart|cancel sign out|never mind)";
+        System.Windows.Forms.Timer power;
+        public bool PowerPending { get { return power != null; } }
+        void Countdown(string what, string args)
+        {
+            if (power != null) power.Dispose();
+            int left = 10; var t = power = new System.Windows.Forms.Timer { Interval = 1000 };
+            Action show = () => (Alert ?? Say)(what + " in " + left + " \u2013 say \u201CCancel\u201D"); show();
+            t.Tick += delegate { if (--left > 0) { show(); return; } t.Dispose(); power = null; Say(what); PowerDo(args); };
+            t.Start();
+        }
+        public void CancelPower() { if (power == null) return; power.Dispose(); power = null; Say("Cancelled"); }
+        /// No force flag: an app with unsaved work can still hold things up and ask.
+        static void PowerNow(string args)
+        {
+            if (args != "sleep") { Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), args) { CreateNoWindow = true, UseShellExecute = false }); return; }
+            // PCs with Modern Standby refuse the classic call; they sleep when the screen is turned off.
+            if (!Application.SetSuspendState(PowerState.Suspend, false, false)) Native.PostMessage(Native.FindWindow("Shell_TrayWnd", null), 0x112, (IntPtr)0xF170, (IntPtr)2);
+        }
+
         // ---------------------------------------------------------------- keyboard and text
         void PressKeys(string s, int n)
         {
@@ -364,19 +400,22 @@ namespace MacVoice
             lastDictated = "";
         }
 
-        /// Type dictated words, spacing and capitalising to follow on from the last ones.
-        public void Dictate(string s)
+        /// Type dictated words, spacing and capitalising to follow on from the last ones. Spoken punctuation becomes symbols.
+        public void Dictate(string text)
         {
-            var fg = Native.GetForegroundWindow(); bool follows = lastDictated != "" && fg == dictWindow;
-            bool breaks = s.StartsWith("\n");
-            if (follows && !breaks)
+            var t = Punctuation.Compose(text); string s = t.S; if (s == "") return;
+            var fg = Native.GetForegroundWindow();
+            if (lastDictated != "" && fg == dictWindow && s[0] != '\n')
             {
-                char e = lastDictated[lastDictated.Length - 1];
-                if (char.IsLetter(s[0])) s = (e == '.' || e == '!' || e == '?' || e == '\n' ? char.ToUpper(s[0]) : s[0] == 'I' && (s.Length == 1 || !char.IsLetter(s[1])) ? 'I' : char.ToLower(s[0])) + s.Substring(1);
-                if (!char.IsWhiteSpace(e) && (char.IsLetterOrDigit(s[0]) || s[0] == '"' || s[0] == '(')) s = " " + s;
+                if (t.Mark && t.Left && lastTyped.Auto && Untouched()) Keys_.Tap(8);   // "Hello." then "question mark": replace the guessed full stop
+                char e = lastDictated[lastDictated.Length - 1]; bool I = s[0] == 'I' && (s.Length == 1 || !char.IsLetter(s[1]));
+                if (char.IsLetter(s[0]) && !I) s = (lastTyped.Cap ? char.ToUpper(s[0]) : char.ToLower(s[0])) + s.Substring(1);
+                if (!char.IsWhiteSpace(e) && !lastTyped.Right && !t.Left) s = " " + s;
             }
-            Keys_.Type(s); lastDictated = s; dictWindow = fg;
+            Keys_.Type(s); lastDictated = s; lastTyped = t; dictWindow = fg; typedAt = Environment.TickCount;
         }
+        /// Nothing typed or clicked by hand since the last dictation, so the caret is still where we left it.
+        bool Untouched() { var li = new Native.LASTINPUT { size = 8 }; Native.GetLastInputInfo(ref li); return (int)li.time - typedAt < 300; }
         public void Spell(string norm) { Keys_.Type(SpellOut(norm)); lastDictated = ""; }
         public static string SpellOut(string norm)
         {

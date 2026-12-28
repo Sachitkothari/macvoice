@@ -7,7 +7,7 @@ using UIA;
 
 namespace MacVoice
 {
-    sealed class Target { public int Num, Type; public Rectangle R; public string Name, Norm; public Point Center { get { return new Point(R.X + R.Width / 2, R.Y + R.Height / 2); } } }
+    sealed class Target { public int Num, Type; public bool Buried /* in a window drawn above our labels */; public Rectangle R; public string Name, Norm; public Point Center { get { return new Point(R.X + R.Width / 2, R.Y + R.Height / 2); } } }
 
     /// Finds the clickable things on screen. Runs on its own low-duty thread and never blocks the UI.
     sealed class Scanner
@@ -75,6 +75,10 @@ namespace MacVoice
                 return true;
             }, IntPtr.Zero);
             if (fg != IntPtr.Zero && !l.Contains(fg)) l.Insert(0, fg);
+            // With Start open the focus is in a separate Search window, and its menus (Power) are windows too. EnumWindows lists none of them.
+            foreach (var cls in new[] { "Xaml_WindowedPopupClass", "Windows.UI.Core.CoreWindow" })
+            for (IntPtr c = IntPtr.Zero; (c = Native.FindWindowEx(IntPtr.Zero, c, cls, null)) != IntPtr.Zero; )
+                if (!l.Contains(c) && Native.IsWindowVisible(c) && !Native.Cloaked(c) && Native.AboveApps(c)) l.Add(c);
             return l;
         }
 
@@ -84,7 +88,7 @@ namespace MacVoice
             foreach (var h in roots)
             {
                 Native.RECT wr; if (!Native.GetWindowRect(h, out wr)) continue;
-                var win = wr.ToRect(); var part = new List<Target>();
+                var win = wr.ToRect(); bool buried = Native.AboveApps(h); var part = new List<Target>();
                 IUIAutomationElementArray a;
                 try { a = uia.ElementFromHandle(h).FindAllBuildCache(TreeScope.TreeScope_Descendants, cond, cache); } catch { continue; }
                 if (a == null) continue;
@@ -98,7 +102,7 @@ namespace MacVoice
                         if (r.Width < 5 || r.Height < 5) continue;
                         if (r.Width > win.Width * 0.95 && r.Height > win.Height * 0.8) continue; // a whole-window container
                         string name = e.CachedName ?? "";
-                        part.Add(new Target { R = r, Type = e.CachedControlType, Name = name, Norm = Text.Label(name) });
+                        part.Add(new Target { R = r, Buried = buried, Type = e.CachedControlType, Name = name, Norm = Text.Label(name) });
                     }
                     catch { }
                 }

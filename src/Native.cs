@@ -65,6 +65,11 @@ namespace MacVoice
         [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT p, ref SIZE s, IntPtr src, ref POINT sp, int key, ref BLEND b, int f);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string c, string t);
+        [DllImport("user32.dll")] static extern bool GetWindowBand(IntPtr h, out uint band);   // undocumented, so allowed to be missing
+        /// Start, Search and the like live in a layer that ordinary topmost windows cannot reach.
+        public static bool AboveApps(IntPtr h) { uint b; try { return GetWindowBand(h, out b) && b > 1; } catch (EntryPointNotFoundException) { return false; } }
+
         public const int GWL_EXSTYLE = -20, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 8;
 
         public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
